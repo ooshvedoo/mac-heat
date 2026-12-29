@@ -1,0 +1,54 @@
+namespace mac_heat.tests.cli_test
+
+
+test "defaults when argv is empty" {
+    let args: Vec<str> = []
+    let cfg = try { mac_heat.cli.parse_args(args)? } catch { mac_heat.cli.CliError{..} => { assert false; mac_heat.types.CliConfig { interval_secs: 0, top_n: 0, json: false, from_file: .None, help: false } } }
+    assert cfg.interval_secs == 2
+    assert cfg.top_n == 5
+    assert !cfg.json
+    assert cfg.from_file.is_none()
+    assert !cfg.help
+}
+
+test "parses valid flags" {
+    let args: Vec<str> = ["--interval", "5", "--top", "3", "--json", "--from-file", "tests/fixtures/idle.snap"]
+    let cfg = try { mac_heat.cli.parse_args(args)? } catch { mac_heat.cli.CliError{..} => { assert false; mac_heat.types.CliConfig { interval_secs: 0, top_n: 0, json: false, from_file: .None, help: false } } }
+    assert cfg.interval_secs == 5
+    assert cfg.top_n == 3
+    assert cfg.json
+    assert cfg.from_file == .Some("tests/fixtures/idle.snap")
+    assert !cfg.help
+}
+
+test "parses help flag" {
+    let args: Vec<str> = ["-h"]
+    let cfg = try { mac_heat.cli.parse_args(args)? } catch { mac_heat.cli.CliError{..} => { assert false; mac_heat.types.CliConfig { interval_secs: 0, top_n: 0, json: false, from_file: .None, help: false } } }
+    assert cfg.help
+    assert mac_heat.cli.usage_text().contains("mac-heat")
+}
+
+test "rejects unknown flag" {
+    let res = try mac_heat.cli.parse_args(["--bogus"])
+    assert res.is_err()
+}
+
+test "rejects zero interval and zero top" {
+    let r1 = try mac_heat.cli.parse_args(["--interval", "0"])
+    let r2 = try mac_heat.cli.parse_args(["--top", "0"])
+    let r3 = try mac_heat.cli.parse_args(["--interval", "-1"])
+    assert r1.is_err()
+    assert r2.is_err()
+    assert r3.is_err()
+}
+
+test "rejects missing values and empty from-file" {
+    let r1 = try mac_heat.cli.parse_args(["--interval"])
+    let r2 = try mac_heat.cli.parse_args(["--top"])
+    let r3 = try mac_heat.cli.parse_args(["--from-file"])
+    let r4 = try mac_heat.cli.parse_args(["--from-file", "   "])
+    assert r1.is_err()
+    assert r2.is_err()
+    assert r3.is_err()
+    assert r4.is_err()
+}

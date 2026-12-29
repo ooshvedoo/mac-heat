@@ -1,0 +1,142 @@
+namespace mac_heat.tests.analyze_test
+
+fn load_fixture(path: str) -> mac_heat.types.Snapshot needs { std.sys.Fs } {
+    let res: Option<mac_heat.types.Snapshot> = try { mac_heat.probe.load_snapshot(path)? }
+    if res is .Some(s) {
+        return s
+    }
+    assert false
+    mac_heat.types.Snapshot {
+        schema_version: 1,
+        elapsed_ms: 1000,
+        system: mac_heat.types.SystemSignals {
+            load_1m: 0.0, load_5m: 0.0, load_15m: 0.0,
+            cpu_cores: 1, cpu_speed_limit: .None,
+            thermal_warning: .None, mem_pressure_level: .None,
+        },
+        sample_a: [],
+        sample_b: [],
+        warnings: [],
+    }
+}
+
+test "idle fixture returns Ok with zero anomalies" {
+    provide { std.sys.Host } {
+        let snap = load_fixture("tests/fixtures/idle.snap")
+        let rep = mac_heat.analyze.analyze(snap, 5)
+        assert rep.verdict == mac_heat.types.Verdict.Ok
+        assert rep.anomalies.is_empty()
+        assert rep.warnings.is_empty()
+    }
+}
+
+test "spike_and_group ranks rustc and groups Google Chrome helpers" {
+    provide { std.sys.Host } {
+        let snap = load_fixture("tests/fixtures/spike_and_group.snap")
+        let rep = mac_heat.analyze.analyze(snap, 5)
+        assert rep.verdict == mac_heat.types.Verdict.Critical
+        assert rep.anomalies.len() == 2
+        assert rep.anomalies[0].group == "rustc"
+        assert rep.anomalies[1].group == "Google Chrome"
+        assert rep.anomalies[1].process_count == 2
+        assert rep.anomalies[1].reasons.contains(mac_heat.types.ReasonTag.MultiProcessGroup)
+    }
+}
+
+test "throttled fixture correlates thermal, load, and mem pressure" {
+    provide { std.sys.Host } {
+        let snap = load_fixture("tests/fixtures/throttled.snap")
+        let rep = mac_heat.analyze.analyze(snap, 5)
+        assert rep.verdict == mac_heat.types.Verdict.Critical
+        assert rep.anomalies.len() == 1
+        assert rep.anomalies[0].reasons.contains(mac_heat.types.ReasonTag.ThermalThrottle)
+        assert rep.anomalies[0].reasons.contains(mac_heat.types.ReasonTag.LoadSaturation)
+        assert rep.anomalies[0].reasons.contains(mac_heat.types.ReasonTag.MemPressure)
+    }
+}
+
+test "pid_churn handles vanished, new, and regressed PIDs without negative CPU" {
+    provide { std.sys.Host } {
+        let snap = load_fixture("tests/fixtures/pid_churn.snap")
+        let rep = mac_heat.analyze.analyze(snap, 5)
+        assert rep.verdict == mac_heat.types.Verdict.Ok
+        assert rep.anomalies.is_empty()
+        assert rep.warnings.len() == 1
+    }
+}
+
+test "mem_pressure breaks cpu_pct ties by rss_mb descending" {
+    let snap = mac_heat.types.Snapshot {
+        schema_version: 1,
+        elapsed_ms: 2000,
+        system: mac_heat.types.SystemSignals {
+            load_1m: 1.0, load_5m: 1.0, load_15m: 1.0,
+            cpu_cores: 8, cpu_speed_limit: .Some(100),
+            thermal_warning: .None, mem_pressure_level: .Some(2),
+        },
+        sample_a: [
+            mac_heat.types.ProcSample { pid: 10, ppid: 1, rss_kb: 102400, cputime_ms: 1000, comm: "/usr/bin/small_mem" },
+            mac_heat.types.ProcSample { pid: 20, ppid: 1, rss_kb: 819200, cputime_ms: 1000, comm: "/usr/bin/big_mem" },
+        ],
+        sample_b: [
+            mac_heat.types.ProcSample { pid: 10, ppid: 1, rss_kb: 102400, cputime_ms: 1000, comm: "/usr/bin/small_mem" },
+            mac_heat.types.ProcSample { pid: 20, ppid: 1, rss_kb: 819200, cputime_ms: 1000, comm: "/usr/bin/big_mem" },
+        ],
+        warnings: [],
+    }
+    let rep = mac_heat.analyze.analyze(snap, 5)
+    assert rep.verdict == mac_heat.types.Verdict.Elevated
+    assert rep.anomalies.len() == 2
+    assert rep.anomalies[0].group == "big_mem"
+    assert rep.anomalies[1].group == "small_mem"
+}
+
+test "multi_process_group ignores idle sibling PIDs for active_count and picks highest CPU primary_pid" {
+    let snap = mac_heat.types.Snapshot {
+        schema_version: 1,
+        elapsed_ms: 2000,
+        system: mac_heat.types.SystemSignals {
+            load_1m: 1.0, load_5m: 1.0, load_15m: 1.0,
+            cpu_cores: 8, cpu_speed_limit: .Some(100),
+            thermal_warning: .None, mem_pressure_level: .Some(1),
+        },
+        sample_a: [
+            mac_heat.types.ProcSample { pid: 100, ppid: 1, rss_kb: 10240, cputime_ms: 1000, comm: "/usr/bin/worker" },
+            mac_heat.types.ProcSample { pid: 101, ppid: 1, rss_kb: 10240, cputime_ms: 1000, comm: "/usr/bin/worker" },
+        ],
+        sample_b: [
+            mac_heat.types.ProcSample { pid: 100, ppid: 1, rss_kb: 10240, cputime_ms: 1000, comm: "/usr/bin/worker" },
+            mac_heat.types.ProcSample { pid: 101, ppid: 1, rss_kb: 10240, cputime_ms: 1900, comm: "/usr/bin/worker" },
+        ],
+        warnings: [],
+    }
+    let rep = mac_heat.analyze.analyze(snap, 5)
+    assert rep.verdict == mac_heat.types.Verdict.Ok
+    assert rep.anomalies.is_empty()
+}
+
+test "multi_process_group prioritizes highest-CPU PID even when lower-CPU PID appears first" {
+    let snap = mac_heat.types.Snapshot {
+        schema_version: 1,
+        elapsed_ms: 2000,
+        system: mac_heat.types.SystemSignals {
+            load_1m: 1.0, load_5m: 1.0, load_15m: 1.0,
+            cpu_cores: 8, cpu_speed_limit: .Some(100),
+            thermal_warning: .None, mem_pressure_level: .Some(1),
+        },
+        sample_a: [
+            mac_heat.types.ProcSample { pid: 100, ppid: 1, rss_kb: 10240, cputime_ms: 1000, comm: "/usr/bin/worker" },
+            mac_heat.types.ProcSample { pid: 200, ppid: 1, rss_kb: 10240, cputime_ms: 1000, comm: "/usr/bin/worker" },
+        ],
+        sample_b: [
+            mac_heat.types.ProcSample { pid: 100, ppid: 1, rss_kb: 10240, cputime_ms: 1200, comm: "/usr/bin/worker" },
+            mac_heat.types.ProcSample { pid: 200, ppid: 1, rss_kb: 10240, cputime_ms: 2000, comm: "/usr/bin/worker" },
+        ],
+        warnings: [],
+    }
+    let rep = mac_heat.analyze.analyze(snap, 5)
+    assert rep.verdict == mac_heat.types.Verdict.Elevated
+    assert rep.anomalies.len() == 1
+    assert rep.anomalies[0].pid == 200
+    assert rep.anomalies[0].hint.contains("ps -p 200,100")
+}

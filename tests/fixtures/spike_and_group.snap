@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "elapsed_ms": 2000,
+  "system": {
+    "load_1m": 3.50,
+    "load_5m": 2.80,
+    "load_15m": 2.10,
+    "cpu_cores": 8,
+    "cpu_speed_limit": 100,
+    "thermal_warning": null,
+    "mem_pressure_level": 1
+  },
+  "sample_a": [
+    { "pid": 500, "ppid": 1, "rss_kb": 524288, "cputime_ms": 10000, "comm": "/usr/local/bin/rustc" },
+    { "pid": 601, "ppid": 600, "rss_kb": 307200, "cputime_ms": 5000, "comm": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)" },
+    { "pid": 602, "ppid": 600, "rss_kb": 204800, "cputime_ms": 4000, "comm": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper (GPU).app/Contents/MacOS/Google Chrome Helper (GPU)" }
+  ],
+  "sample_b": [
+    { "pid": 500, "ppid": 1, "rss_kb": 524288, "cputime_ms": 13400, "comm": "/usr/local/bin/rustc" },
+    { "pid": 601, "ppid": 600, "rss_kb": 307200, "cputime_ms": 6200, "comm": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)" },
+    { "pid": 602, "ppid": 600, "rss_kb": 204800, "cputime_ms": 4600, "comm": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper (GPU).app/Contents/MacOS/Google Chrome Helper (GPU)" }
+  ],
+  "warnings": []
+}

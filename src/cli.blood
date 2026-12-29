@@ -1,0 +1,81 @@
+namespace mac_heat.cli
+
+
+/// Completed scans (including ELEVATED/CRITICAL) exit 0; only CLI/input/fatal
+/// errors fail CliError for exit 1.
+pub struct CliError {
+    pub message: str,
+}
+
+pub fn usage_text() -> str {
+    "Usage: mac-heat [--interval <secs>] [--top <n>] [--json] [--from-file <path>] [-h|--help]\n\nOptions:\n  --interval <secs>    Sampling window in seconds (>= 1, default: 2)\n  --top <n>            Max anomaly groups to display (>= 1, default: 5)\n  --json               Emit structured JSON to stdout\n  --from-file <path>   Replay a saved JSON snapshot without sleeping\n  -h, --help           Show this help message\n"
+}
+
+fn parse_positive_u64(raw: str, flag_name: str) -> u64 fails { CliError } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail CliError { message: "${flag_name} requires a positive integer" }
+    }
+    let val = try {
+        std.num.parse_u64(trimmed)?
+    } catch {
+        std.Malformed => { fail CliError { message: "invalid integer for ${flag_name}: ${raw}" } }
+        std.Overflow => { fail CliError { message: "integer overflow for ${flag_name}: ${raw}" } }
+    }
+    if val == 0 {
+        fail CliError { message: "${flag_name} must be >= 1" }
+    }
+    val
+}
+
+pub fn parse_args(argv: Vec<str>) -> mac_heat.types.CliConfig fails { CliError } {
+    let interval_secs: u64 = 2
+    let top_n: u64 = 5
+    let json = false
+    let from_file: Option<str> = .None
+    let help = false
+
+    let i: u64 = 0
+    while i < argv.len() {
+        let arg = argv[i].clone()
+        if arg == "-h" || arg == "--help" {
+            help = true
+            i = i + 1
+        } else if arg == "--json" {
+            json = true
+            i = i + 1
+        } else if arg == "--interval" {
+            if i + 1 >= argv.len() {
+                fail CliError { message: "--interval requires a value" }
+            }
+            interval_secs = parse_positive_u64(argv[i + 1], "--interval")?
+            i = i + 2
+        } else if arg == "--top" {
+            if i + 1 >= argv.len() {
+                fail CliError { message: "--top requires a value" }
+            }
+            top_n = parse_positive_u64(argv[i + 1], "--top")?
+            i = i + 2
+        } else if arg == "--from-file" {
+            if i + 1 >= argv.len() {
+                fail CliError { message: "--from-file requires a path" }
+            }
+            let path = argv[i + 1].trim()
+            if path.is_empty() {
+                fail CliError { message: "--from-file path cannot be empty" }
+            }
+            from_file = .Some(argv[i + 1].clone())
+            i = i + 2
+        } else {
+            fail CliError { message: "unknown argument: ${arg}" }
+        }
+    }
+
+    mac_heat.types.CliConfig {
+        interval_secs: interval_secs,
+        top_n: top_n,
+        json: json,
+        from_file: from_file,
+        help: help,
+    }
+}

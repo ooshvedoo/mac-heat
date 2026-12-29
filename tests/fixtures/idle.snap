@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "elapsed_ms": 2000,
+  "system": {
+    "load_1m": 0.85,
+    "load_5m": 0.90,
+    "load_15m": 0.95,
+    "cpu_cores": 8,
+    "cpu_speed_limit": 100,
+    "thermal_warning": null,
+    "mem_pressure_level": 1
+  },
+  "sample_a": [
+    { "pid": 101, "ppid": 1, "rss_kb": 16384, "cputime_ms": 1000, "comm": "/usr/libexec/logd" },
+    { "pid": 202, "ppid": 1, "rss_kb": 32768, "cputime_ms": 2000, "comm": "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder" }
+  ],
+  "sample_b": [
+    { "pid": 101, "ppid": 1, "rss_kb": 16384, "cputime_ms": 1020, "comm": "/usr/libexec/logd" },
+    { "pid": 202, "ppid": 1, "rss_kb": 32768, "cputime_ms": 2030, "comm": "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder" }
+  ],
+  "warnings": []
+}

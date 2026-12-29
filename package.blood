@@ -1,0 +1,5 @@
+Package {
+    name: "mac_heat"
+    version: "0.1.0"
+    entry: "mac_heat.main"
+}

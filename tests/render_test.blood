@@ -1,0 +1,71 @@
+namespace mac_heat.tests.render_test
+
+fn sample_report() -> mac_heat.types.Report {
+    mac_heat.types.Report {
+        verdict: mac_heat.types.Verdict.Ok,
+        interval_ms: 2000,
+        system: mac_heat.types.SystemSignals {
+            load_1m: 1.12,
+            load_5m: 1.04,
+            load_15m: 0.98,
+            cpu_cores: 8,
+            cpu_speed_limit: .None,
+            thermal_warning: .None,
+            mem_pressure_level: .Some(1),
+        },
+        anomalies: [],
+        warnings: [],
+    }
+}
+
+test "render_table prints clean OK message when no anomalies" {
+    let out = mac_heat.render.render_table(sample_report())
+    assert out.contains("OK — no heat anomalies detected")
+}
+
+test "render_table strips control bytes from untrusted group names" {
+    let rep = sample_report()
+    rep.verdict = mac_heat.types.Verdict.Elevated
+    rep.anomalies.push(mac_heat.types.AnomalyGroup {
+        group: "evil\x1b[31m\u{009b}31m\x1b]0;pwned\x07\n\r\x7fproc",
+        pid: 42,
+        pids: [42],
+        process_count: 1,
+        cpu_pct: 80.0,
+        rss_mb: 100.0,
+        reasons: [mac_heat.types.ReasonTag.SustainedCpu],
+        hint: "ps -p 42 -o pid,ppid,%cpu,rss,comm",
+    })
+    let out = mac_heat.render.render_table(rep)
+    assert !out.contains("evil31mproc")
+    assert !out.contains("31m")
+    assert !out.contains("pwned")
+    assert !out.contains("\x1b[31m")
+    assert !out.contains("\x1b]0;")
+    assert !out.contains("\u{009b}")
+    assert !out.contains("\x07")
+    assert !out.contains("\x7f")
+    assert out.contains("evilproc")
+}
+
+test "render_json produces valid JSON with escaped quotes" {
+    let rep = sample_report()
+    rep.verdict = mac_heat.types.Verdict.Elevated
+    rep.anomalies.push(mac_heat.types.AnomalyGroup {
+        group: "app \"quoted\"",
+        pid: 99,
+        pids: [99],
+        process_count: 1,
+        cpu_pct: 75.5,
+        rss_mb: 256.0,
+        reasons: [mac_heat.types.ReasonTag.SustainedCpu],
+        hint: "ps -p 99 -o pid,ppid,%cpu,rss,comm",
+    })
+    let j = mac_heat.render.render_json(rep)
+    assert j.contains("\"verdict\":\"ELEVATED\"")
+    assert j.contains("\\\"quoted\\\"")
+    assert j.contains("\"cpu_speed_limit\":null")
+    let cur = std.json.Cursor.new(std.bytes.of_str(j))
+    let interval = cur.field("interval_ms").as_u64()?
+    assert interval == 2000
+}

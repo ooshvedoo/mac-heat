@@ -1,0 +1,239 @@
+namespace mac_heat.analyze
+
+/// Vanished PIDs are skipped, new PIDs are ignored for delta, and counter
+/// regressions are clamped to 0 (never negative CPU%). Missing sensors emit
+/// warnings without elevating Verdict.
+pub fn group_key(comm: str) -> str {
+    let app_idx_opt: Option<u64> = try { comm.find(".app/")? }
+    if app_idx_opt is .Some(app_idx) {
+        let prefix = comm[0..app_idx].clone()
+        let parts = prefix.split("/")
+        if parts.len() > 0 {
+            let name = parts[parts.len() - 1].trim()
+            if !name.is_empty() {
+                return name
+            }
+        }
+    }
+    let parts = comm.split("/")
+    if parts.len() > 0 {
+        let base = parts[parts.len() - 1].trim()
+        if !base.is_empty() {
+            return base
+        }
+    }
+    comm.trim()
+}
+
+struct GroupAccum {
+    group: str,
+    pids: Vec<u64>,
+    best_pid: u64,
+    best_cpu: f64,
+    active_count: u64,
+    cpu_pct: f64,
+    rss_kb: u64,
+}
+
+fn next_step_hint(best_pid: u64, pids: Vec<u64>) -> str {
+    let s = ""
+    std.text.push_u64(mut s, best_pid)
+    let count: u64 = 1
+    let i: u64 = 0
+    while i < pids.len() && count < 4 {
+        if pids[i] != best_pid {
+            s.push(",")
+            std.text.push_u64(mut s, pids[i])
+            count = count + 1
+        }
+        i = i + 1
+    }
+    "ps -p ${s} -o pid,ppid,%cpu,rss,comm"
+}
+
+fn has_thermal_throttle(sys: mac_heat.types.SystemSignals) -> (bool, bool) {
+    let elevated = false
+    let critical = false
+    if sys.cpu_speed_limit is .Some(lim) {
+        if lim < mac_heat.types.THERMAL_CRITICAL_LIMIT {
+            critical = true
+            elevated = true
+        } else if lim < mac_heat.types.THERMAL_ELEVATED_LIMIT {
+            elevated = true
+        }
+    }
+    if sys.thermal_warning is .Some(w) {
+        let wt = w.trim()
+        if !wt.is_empty() && wt != "0" && wt != "No" && wt != "no" {
+            elevated = true
+        }
+    }
+    (elevated, critical)
+}
+
+fn has_load_saturation(sys: mac_heat.types.SystemSignals) -> (bool, bool) {
+    let cores = if sys.cpu_cores > 0 { sys.cpu_cores.to_f64() } else { 1.0 }
+    let ratio = sys.load_1m / cores
+    if ratio >= mac_heat.types.LOAD_CRITICAL_RATIO {
+        (true, true)
+    } else if ratio >= mac_heat.types.LOAD_ELEVATED_RATIO {
+        (true, false)
+    } else {
+        (false, false)
+    }
+}
+
+fn has_mem_pressure(sys: mac_heat.types.SystemSignals) -> (bool, bool) {
+    if sys.mem_pressure_level is .Some(lvl) {
+        if lvl >= mac_heat.types.MEM_PRESSURE_CRITICAL {
+            (true, true)
+        } else if lvl >= mac_heat.types.MEM_PRESSURE_ELEVATED {
+            (true, false)
+        } else {
+            (false, false)
+        }
+    } else {
+        (false, false)
+    }
+}
+
+pub fn analyze(snapshot: mac_heat.types.Snapshot, top_n: u64) -> mac_heat.types.Report {
+    let elapsed_ms = if snapshot.elapsed_ms > 0 { snapshot.elapsed_ms.to_f64() } else { 1.0 }
+    let prev_cpu: Map<u64, u64> = Map.new()
+    let i: u64 = 0
+    while i < snapshot.sample_a.len() {
+        let p = snapshot.sample_a[i]
+        prev_cpu.insert(p.pid, p.cputime_ms)
+        i = i + 1
+    }
+
+    let groups: Vec<GroupAccum> = []
+    let group_idx: Map<str, u64> = Map.new()
+
+    let j: u64 = 0
+    while j < snapshot.sample_b.len() {
+        let b = snapshot.sample_b[j]
+        j = j + 1
+        let a_opt = prev_cpu.lookup(b.pid)
+        if a_opt is .Some(a_ms) {
+            let delta_ms = if b.cputime_ms >= a_ms { b.cputime_ms - a_ms } else { 0 }
+            let cpu_pct = (delta_ms.to_f64() * 100.0) / elapsed_ms
+            let key = group_key(b.comm)
+            let idx_opt = group_idx.lookup(key)
+            if idx_opt is .Some(idx) {
+                groups[idx].pids.push(b.pid)
+                if cpu_pct > groups[idx].best_cpu {
+                    groups[idx].best_cpu = cpu_pct
+                    groups[idx].best_pid = b.pid
+                }
+                if delta_ms > 0 {
+                    groups[idx].active_count = groups[idx].active_count + 1
+                }
+                groups[idx].cpu_pct = groups[idx].cpu_pct + cpu_pct
+                groups[idx].rss_kb = groups[idx].rss_kb + b.rss_kb
+            } else {
+                let new_idx = groups.len()
+                group_idx.insert(key.clone(), new_idx)
+                let pids: Vec<u64> = [b.pid]
+                let active: u64 = if delta_ms > 0 { 1 } else { 0 }
+                groups.push(GroupAccum {
+                    group: key,
+                    pids: pids,
+                    best_pid: b.pid,
+                    best_cpu: cpu_pct,
+                    active_count: active,
+                    cpu_pct: cpu_pct,
+                    rss_kb: b.rss_kb,
+                })
+            }
+        }
+    }
+
+    let (therm_elev, therm_crit) = has_thermal_throttle(snapshot.system)
+    let (load_elev, load_crit) = has_load_saturation(snapshot.system)
+    let (mem_elev, mem_crit) = has_mem_pressure(snapshot.system)
+
+    let verdict = mac_heat.types.Verdict.Ok
+    if therm_crit || load_crit || mem_crit {
+        verdict = mac_heat.types.Verdict.Critical
+    } else if therm_elev || load_elev || mem_elev {
+        verdict = mac_heat.types.Verdict.Elevated
+    }
+
+    let anomalies: Vec<mac_heat.types.AnomalyGroup> = []
+    let k: u64 = 0
+    while k < groups.len() {
+        let g = groups[k]
+        k = k + 1
+        let include = g.cpu_pct >= mac_heat.types.MIN_REPORT_CPU_PCT || therm_elev || load_elev || mem_elev
+        if !include {
+            continue
+        }
+        let reasons: Vec<mac_heat.types.ReasonTag> = []
+        if g.cpu_pct >= mac_heat.types.CPU_CRITICAL_PCT {
+            reasons.push(mac_heat.types.ReasonTag.SustainedCpu)
+            verdict = mac_heat.types.Verdict.Critical
+        } else if g.cpu_pct >= mac_heat.types.CPU_ELEVATED_PCT {
+            reasons.push(mac_heat.types.ReasonTag.SustainedCpu)
+            if verdict == mac_heat.types.Verdict.Ok {
+                verdict = mac_heat.types.Verdict.Elevated
+            }
+        }
+        if g.active_count >= mac_heat.types.MULTI_GROUP_MIN_PIDS && g.cpu_pct >= mac_heat.types.MULTI_GROUP_CPU_PCT {
+            reasons.push(mac_heat.types.ReasonTag.MultiProcessGroup)
+            if verdict == mac_heat.types.Verdict.Ok {
+                verdict = mac_heat.types.Verdict.Elevated
+            }
+        }
+        if load_elev {
+            reasons.push(mac_heat.types.ReasonTag.LoadSaturation)
+        }
+        if therm_elev {
+            reasons.push(mac_heat.types.ReasonTag.ThermalThrottle)
+        }
+        if mem_elev {
+            reasons.push(mac_heat.types.ReasonTag.MemPressure)
+        }
+        if reasons.is_empty() {
+            continue
+        }
+        let primary_pid = g.best_pid
+        let hint = next_step_hint(primary_pid, g.pids)
+        anomalies.push(mac_heat.types.AnomalyGroup {
+            group: g.group.clone(),
+            pid: primary_pid,
+            pids: g.pids.clone(),
+            process_count: g.pids.len(),
+            cpu_pct: g.cpu_pct,
+            rss_mb: g.rss_kb.to_f64() / 1024.0,
+            reasons: reasons,
+            hint: hint,
+        })
+    }
+
+    anomalies.sort_by(|a, b| {
+        if a.cpu_pct > b.cpu_pct {
+            std.Ordering.Less
+        } else if a.cpu_pct < b.cpu_pct {
+            std.Ordering.Greater
+        } else if a.rss_mb > b.rss_mb {
+            std.Ordering.Less
+        } else if a.rss_mb < b.rss_mb {
+            std.Ordering.Greater
+        } else {
+            std.Ordering.Equal
+        }
+    })
+
+    if anomalies.len() > top_n {
+        anomalies = anomalies.slice(0, top_n)
+    }
+
+    mac_heat.types.Report {
+        verdict: verdict,
+        interval_ms: snapshot.elapsed_ms,
+        system: snapshot.system.clone(),
+        anomalies: anomalies,
+        warnings: snapshot.warnings.clone(),
+    }
+}

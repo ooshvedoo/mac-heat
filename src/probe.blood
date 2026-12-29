@@ -1,0 +1,147 @@
+namespace mac_heat.probe
+
+/// Argv-only execution (zero `sh -c`, zero `sudo`); missing optional sensors
+/// (`pmset` `CPU_Speed_Limit`, `sysctl` fields) degrade to `None` + explicit
+/// warning instead of failing.
+pub struct ProbeError {
+    pub message: str,
+}
+
+fn exec_argv(argv: Vec<str>) -> str needs { std.sys.Process } fails { ProbeError } {
+    if argv.is_empty() {
+        fail ProbeError { message: "empty argv" }
+    }
+    let cmd = std.sys.command(argv[0])
+    let i: u64 = 1
+    while i < argv.len() {
+        std.sys.arg(mut cmd, argv[i].clone())
+        i = i + 1
+    }
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError{..} => { fail ProbeError { message: "failed to execute ${argv[0]}" } }
+        std.sys.Nonzero{..} => { fail ProbeError { message: "command exited non-zero: ${argv[0]}" } }
+    }
+    out.stdout
+}
+
+fn run_optional_argv(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let res: Option<str> = try { exec_argv(argv)? }
+    res
+}
+
+fn read_system_signals(mut warnings: Vec<str>) -> mac_heat.types.SystemSignals needs { std.sys.Process } {
+    let load_1m: f64 = 0.0
+    let load_5m: f64 = 0.0
+    let load_15m: f64 = 0.0
+    let cpu_cores: u64 = 1
+    let cpu_speed_limit: Option<u64> = .None
+    let thermal_warning: Option<str> = .None
+    let mem_pressure_level: Option<u64> = .None
+
+    let sysctl_out = run_optional_argv(["/usr/sbin/sysctl", "-n", "vm.loadavg", "hw.ncpu", "kern.memorystatus_vm_pressure_level"])
+    if sysctl_out is .Some(txt) {
+        let lines = txt.lines()
+        if lines.len() >= 1 {
+            let parsed: Option<(f64, f64, f64)> = try { mac_heat.snapshot.parse_loadavg(lines[0])? }
+            if parsed is .Some((l1, l5, l15)) {
+                load_1m = l1
+                load_5m = l5
+                load_15m = l15
+            } else {
+                warnings.push("unavailable signal: vm.loadavg unparseable")
+            }
+        } else {
+            warnings.push("unavailable signal: vm.loadavg missing")
+        }
+        if lines.len() >= 2 {
+            let parsed: Option<u64> = try { mac_heat.snapshot.parse_ncpu(lines[1])? }
+            if parsed is .Some(n) {
+                cpu_cores = n
+            } else {
+                warnings.push("unavailable signal: hw.ncpu unparseable")
+            }
+        } else {
+            warnings.push("unavailable signal: hw.ncpu missing")
+        }
+        if lines.len() >= 3 {
+            mem_pressure_level = mac_heat.snapshot.parse_mem_pressure(lines[2])
+            if mem_pressure_level.is_none() {
+                warnings.push("unavailable signal: kern.memorystatus_vm_pressure_level unparseable")
+            }
+        } else {
+            warnings.push("unavailable signal: kern.memorystatus_vm_pressure_level missing")
+        }
+    } else {
+        warnings.push("unavailable signal: /usr/sbin/sysctl failed")
+    }
+
+    let pmset_out = run_optional_argv(["/usr/bin/pmset", "-g", "therm"])
+    if pmset_out is .Some(txt) {
+        let (lim, warn) = mac_heat.snapshot.parse_pmset_therm(txt)
+        cpu_speed_limit = lim
+        thermal_warning = warn
+        if cpu_speed_limit.is_none() {
+            warnings.push("unavailable signal: pmset CPU_Speed_Limit")
+        }
+    } else {
+        warnings.push("unavailable signal: pmset -g therm failed")
+    }
+
+    mac_heat.types.SystemSignals {
+        load_1m: load_1m,
+        load_5m: load_5m,
+        load_15m: load_15m,
+        cpu_cores: cpu_cores,
+        cpu_speed_limit: cpu_speed_limit,
+        thermal_warning: thermal_warning,
+        mem_pressure_level: mem_pressure_level,
+    }
+}
+
+pub fn collect_live(interval_secs: u64) -> mac_heat.types.Snapshot needs { std.sys.Process, std.sys.Clock } fails { ProbeError, mac_heat.snapshot.ParseError } {
+    if interval_secs == 0 || interval_secs > 3600 {
+        fail ProbeError { message: "interval_secs must be between 1 and 3600" }
+    }
+    let ps_argv: Vec<str> = ["/bin/ps", "-axo", "pid=,ppid=,rss=,cputime=,comm="]
+    let t0_ns = std.sys.Clock.now()
+    let raw_a = exec_argv(ps_argv)?
+    let sample_a = mac_heat.snapshot.parse_ps(raw_a)?
+
+    std.sys.Clock.sleep(std.time.seconds(interval_secs.to_i64()))
+
+    let raw_b = exec_argv(ps_argv)?
+    let t1_ns = std.sys.Clock.now()
+    let sample_b = mac_heat.snapshot.parse_ps(raw_b)?
+
+    let elapsed_ms: u64 = interval_secs * 1000
+    if t1_ns > t0_ns {
+        let diff_ms = (t1_ns - t0_ns) / 1000000
+        if diff_ms > 0 {
+            elapsed_ms = diff_ms
+        }
+    }
+
+    let warnings: Vec<str> = []
+    let system = read_system_signals(mut warnings)
+
+    mac_heat.types.Snapshot {
+        schema_version: mac_heat.types.SNAPSHOT_SCHEMA_VERSION,
+        elapsed_ms: elapsed_ms,
+        system: system,
+        sample_a: sample_a,
+        sample_b: sample_b,
+        warnings: warnings,
+    }
+}
+
+pub fn load_snapshot(path: str) -> mac_heat.types.Snapshot needs { std.sys.Fs } fails { ProbeError, mac_heat.snapshot.ParseError } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError{..} => { fail ProbeError { message: "failed to read snapshot: ${path}" } }
+        std.Malformed => { fail ProbeError { message: "snapshot is not valid UTF-8: ${path}" } }
+    }
+    mac_heat.snapshot.parse_snapshot(text)?
+}

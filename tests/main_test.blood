@@ -1,0 +1,39 @@
+namespace mac_heat.tests.main_test
+
+test "from-file idle.snap returns exit 0 and OK message" {
+    provide { std.sys.Host } {
+        let (out, err, code) = mac_heat.run_with_args(["--from-file", "tests/fixtures/idle.snap"])
+        assert code == 0
+        assert err.is_empty()
+        assert out.contains("OK — no heat anomalies detected")
+    }
+}
+
+test "from-file spike_and_group.snap --json returns exit 0 and valid JSON" {
+    provide { std.sys.Host } {
+        let (out, err, code) = mac_heat.run_with_args(["--from-file", "tests/fixtures/spike_and_group.snap", "--json"])
+        assert code == 0
+        assert err.is_empty()
+        assert out.contains("\"verdict\":\"CRITICAL\"")
+        assert out.contains("\"group\":\"rustc\"")
+        assert out.contains("\"group\":\"Google Chrome\"")
+    }
+}
+
+test "from-file malformed.snap returns exit 1 with stderr" {
+    provide { std.sys.Host } {
+        let (out, err, code) = mac_heat.run_with_args(["--from-file", "tests/fixtures/malformed.snap"])
+        assert code == 1
+        assert out.is_empty()
+        assert err.contains("error:")
+    }
+}
+
+test "invalid flag returns exit 1 with stderr" {
+    provide { std.sys.Host } {
+        let (out, err, code) = mac_heat.run_with_args(["--bogus"])
+        assert code == 1
+        assert out.is_empty()
+        assert err.contains("error:")
+    }
+}

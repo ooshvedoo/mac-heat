@@ -1,0 +1,63 @@
+namespace mac_heat
+
+/// Routes CliError/ParseError/ProbeError to stderr + exit 1,
+/// and completed reports to stdout + exit 0.
+pub fn run_with_args(argv: Vec<str>) -> (str, str, i32) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let cfg = try {
+        mac_heat.cli.parse_args(argv)?
+    } catch {
+        mac_heat.cli.CliError{ message } => {
+            return ("", "error: ${message}\n${mac_heat.cli.usage_text()}", 1)
+        }
+    }
+
+    if cfg.help {
+        return (mac_heat.cli.usage_text(), "", 0)
+    }
+
+    let snap = if cfg.from_file is .Some(path) {
+        try {
+            mac_heat.probe.load_snapshot(path)?
+        } catch {
+            mac_heat.probe.ProbeError{ message } => {
+                return ("", "error: ${message}\n", 1)
+            }
+            mac_heat.snapshot.ParseError{ message } => {
+                return ("", "error: ${message}\n", 1)
+            }
+        }
+    } else {
+        try {
+            mac_heat.probe.collect_live(cfg.interval_secs)?
+        } catch {
+            mac_heat.probe.ProbeError{ message } => {
+                return ("", "error: ${message}\n", 1)
+            }
+            mac_heat.snapshot.ParseError{ message } => {
+                return ("", "error: ${message}\n", 1)
+            }
+        }
+    }
+
+    let report = mac_heat.analyze.analyze(snap, cfg.top_n)
+    let out = if cfg.json {
+        mac_heat.render.render_json(report)
+    } else {
+        mac_heat.render.render_table(report)
+    }
+    (out, "", 0)
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let argv = std.os.args()
+    let (out, err, code) = run_with_args(argv)
+    if !out.is_empty() {
+        std.sys.Stdio.write_out(out)?
+    }
+    if !err.is_empty() {
+        std.sys.Stdio.eprintln(err.trim())
+    }
+    if code != 0 {
+        std.sys.Process.exit(code.to_u8())
+    }
+}

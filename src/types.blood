@@ -1,0 +1,92 @@
+namespace mac_heat.types
+
+/// Threshold defaults prevent idle 1-5% daemon noise; optional sensor fields
+/// remain `None` when absent on Apple Silicon so nominal values are never faked.
+pub const SNAPSHOT_SCHEMA_VERSION: u64 = 1
+pub const MIN_REPORT_CPU_PCT: f64 = 5.0
+pub const CPU_ELEVATED_PCT: f64 = 60.0
+pub const CPU_CRITICAL_PCT: f64 = 150.0
+pub const MULTI_GROUP_MIN_PIDS: u64 = 2
+pub const MULTI_GROUP_CPU_PCT: f64 = 40.0
+pub const LOAD_ELEVATED_RATIO: f64 = 1.0
+pub const LOAD_CRITICAL_RATIO: f64 = 2.0
+pub const THERMAL_ELEVATED_LIMIT: u64 = 100
+pub const THERMAL_CRITICAL_LIMIT: u64 = 80
+pub const MEM_PRESSURE_ELEVATED: u64 = 2
+pub const MEM_PRESSURE_CRITICAL: u64 = 4
+
+@derive(std.Eq, std.Show)
+pub struct CliConfig {
+    pub interval_secs: u64,
+    pub top_n: u64,
+    pub json: bool,
+    pub from_file: Option<str>,
+    pub help: bool,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct SystemSignals {
+    pub load_1m: f64,
+    pub load_5m: f64,
+    pub load_15m: f64,
+    pub cpu_cores: u64,
+    pub cpu_speed_limit: Option<u64>,
+    pub thermal_warning: Option<str>,
+    pub mem_pressure_level: Option<u64>,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct ProcSample {
+    pub pid: u64,
+    pub ppid: u64,
+    pub rss_kb: u64,
+    pub cputime_ms: u64,
+    pub comm: str,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Snapshot {
+    pub schema_version: u64,
+    pub elapsed_ms: u64,
+    pub system: SystemSignals,
+    pub sample_a: Vec<ProcSample>,
+    pub sample_b: Vec<ProcSample>,
+    pub warnings: Vec<str>,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Verdict {
+    Ok,
+    Elevated,
+    Critical,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ReasonTag {
+    SustainedCpu,
+    LoadSaturation,
+    ThermalThrottle,
+    MemPressure,
+    MultiProcessGroup,
+}
+
+@derive(std.Eq, std.Show)
+pub struct AnomalyGroup {
+    pub group: str,
+    pub pid: u64,
+    pub pids: Vec<u64>,
+    pub process_count: u64,
+    pub cpu_pct: f64,
+    pub rss_mb: f64,
+    pub reasons: Vec<ReasonTag>,
+    pub hint: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Report {
+    pub verdict: Verdict,
+    pub interval_ms: u64,
+    pub system: SystemSignals,
+    pub anomalies: Vec<AnomalyGroup>,
+    pub warnings: Vec<str>,
+}

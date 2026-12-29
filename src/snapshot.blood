@@ -1,0 +1,248 @@
+namespace mac_heat.snapshot
+
+/// `ps -axo pid=,ppid=,rss=,cputime=,comm=` keeps `comm=` last so spaces in
+/// `.app` helper paths stay intact and cmdline secrets in `args=` are never read.
+/// `cputime=` supports `[[dd-]hh:]mm:ss[.cc]`.
+pub struct ParseError {
+    pub message: str,
+}
+
+fn split_ws_tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(line)
+    let i: u64 = 0
+    let n = bytes.len()
+    while i < n {
+        while i < n && (bytes[i] == 32 || bytes[i] == 9) {
+            i = i + 1
+        }
+        if i >= n {
+            break
+        }
+        let start = i
+        while i < n && bytes[i] != 32 && bytes[i] != 9 {
+            i = i + 1
+        }
+        out.push(line[start..i].clone())
+    }
+    out
+}
+
+fn split_first_4_and_rest(line: str) -> Option<(str, str, str, str, str)> {
+    let bytes = std.bytes.of_str(line)
+    let n = bytes.len()
+    let i: u64 = 0
+    let fields: Vec<str> = []
+    let count: u64 = 0
+    while count < 4 {
+        while i < n && (bytes[i] == 32 || bytes[i] == 9) {
+            i = i + 1
+        }
+        if i >= n {
+            return .None
+        }
+        let start = i
+        while i < n && bytes[i] != 32 && bytes[i] != 9 {
+            i = i + 1
+        }
+        fields.push(line[start..i].clone())
+        count = count + 1
+    }
+    while i < n && (bytes[i] == 32 || bytes[i] == 9) {
+        i = i + 1
+    }
+    if i >= n {
+        return .None
+    }
+    let rest = line[i..n].trim()
+    if rest.is_empty() {
+        return .None
+    }
+    .Some((fields[0].clone(), fields[1].clone(), fields[2].clone(), fields[3].clone(), rest))
+}
+
+fn parse_u64_field(raw: str, label: str) -> u64 fails { ParseError } {
+    try {
+        std.num.parse_u64(raw.trim())?
+    } catch {
+        std.Malformed => { fail ParseError { message: "invalid ${label}: ${raw}" } }
+        std.Overflow => { fail ParseError { message: "overflow in ${label}: ${raw}" } }
+    }
+}
+
+fn parse_f64_field(raw: str, label: str) -> f64 fails { ParseError } {
+    try {
+        std.num.parse_f64(raw.trim())?
+    } catch {
+        std.Malformed => { fail ParseError { message: "invalid ${label}: ${raw}" } }
+    }
+}
+
+pub fn parse_cputime_ms(raw: str) -> u64 fails { ParseError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail ParseError { message: "empty cputime" }
+    }
+    let days: u64 = 0
+    let time_part = s.clone()
+    let dash_parts = s.split("-")
+    if dash_parts.len() == 2 {
+        days = parse_u64_field(dash_parts[0], "cputime days")?
+        time_part = dash_parts[1].clone()
+    } else if dash_parts.len() > 2 {
+        fail ParseError { message: "invalid cputime: ${raw}" }
+    }
+
+    let colon_parts = time_part.split(":")
+    let hours: u64 = 0
+    let mins: u64 = 0
+    let sec_str = ""
+    if colon_parts.len() == 2 {
+        mins = parse_u64_field(colon_parts[0], "cputime minutes")?
+        sec_str = colon_parts[1].clone()
+    } else if colon_parts.len() == 3 {
+        hours = parse_u64_field(colon_parts[0], "cputime hours")?
+        mins = parse_u64_field(colon_parts[1], "cputime minutes")?
+        sec_str = colon_parts[2].clone()
+    } else {
+        fail ParseError { message: "invalid cputime format: ${raw}" }
+    }
+
+    if colon_parts.len() == 3 && mins >= 60 {
+        fail ParseError { message: "cputime minutes out of range: ${raw}" }
+    }
+
+    let dot_parts = sec_str.split(".")
+    let secs: u64 = 0
+    let frac_ms: u64 = 0
+    if dot_parts.len() == 1 {
+        secs = parse_u64_field(dot_parts[0], "cputime seconds")?
+    } else if dot_parts.len() == 2 {
+        secs = parse_u64_field(dot_parts[0], "cputime seconds")?
+        let frac = dot_parts[1].trim()
+        if frac.is_empty() {
+            fail ParseError { message: "empty cputime fraction: ${raw}" }
+        }
+        if frac.len() == 1 {
+            frac_ms = parse_u64_field(frac, "cputime fraction")? * 100
+        } else if frac.len() == 2 {
+            frac_ms = parse_u64_field(frac, "cputime fraction")? * 10
+        } else if frac.len() >= 3 {
+            frac_ms = parse_u64_field(frac[0..3], "cputime fraction")?
+        }
+    } else {
+        fail ParseError { message: "invalid cputime seconds: ${raw}" }
+    }
+    if secs >= 60 {
+        fail ParseError { message: "cputime seconds out of range: ${raw}" }
+    }
+
+    let total_secs = days * 86400 + hours * 3600 + mins * 60 + secs
+    total_secs * 1000 + frac_ms
+}
+
+pub fn parse_ps(text: str) -> Vec<mac_heat.types.ProcSample> fails { ParseError } {
+    let samples: Vec<mac_heat.types.ProcSample> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        i = i + 1
+        if line.is_empty() {
+            continue
+        }
+        let .Some((pid_s, ppid_s, rss_s, cpu_s, comm)) = split_first_4_and_rest(line) else {
+            fail ParseError { message: "malformed ps line: ${line}" }
+        }
+        let pid = parse_u64_field(pid_s, "pid")?
+        let ppid = parse_u64_field(ppid_s, "ppid")?
+        let rss_kb = parse_u64_field(rss_s, "rss")?
+        let cputime_ms = parse_cputime_ms(cpu_s)?
+        samples.push(mac_heat.types.ProcSample {
+            pid: pid,
+            ppid: ppid,
+            rss_kb: rss_kb,
+            cputime_ms: cputime_ms,
+            comm: comm,
+        })
+    }
+    samples
+}
+
+pub fn parse_pmset_therm(text: str) -> (Option<u64>, Option<str>) {
+    let speed_limit: Option<u64> = .None
+    let thermal_warning: Option<str> = .None
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        i = i + 1
+        if line.contains("CPU_Speed_Limit") {
+            let parts = line.split("=")
+            if parts.len() >= 2 {
+                let val_opt: Option<u64> = try { std.num.parse_u64(parts[1].trim())? }
+                if val_opt is .Some(v) {
+                    speed_limit = .Some(v)
+                }
+            }
+        } else if line.contains("Thermal_Warning") {
+            let parts = line.split("=")
+            if parts.len() >= 2 {
+                let v = parts[1].trim()
+                if !v.is_empty() {
+                    thermal_warning = .Some(v)
+                }
+            }
+        }
+    }
+    (speed_limit, thermal_warning)
+}
+
+pub fn parse_loadavg(text: str) -> (f64, f64, f64) fails { ParseError } {
+    let cleaned = text.replace("{", " ").replace("}", " ")
+    let tokens = split_ws_tokens(cleaned)
+    if tokens.len() < 3 {
+        fail ParseError { message: "malformed loadavg: ${text}" }
+    }
+    let l1 = parse_f64_field(tokens[0], "load_1m")?
+    let l5 = parse_f64_field(tokens[1], "load_5m")?
+    let l15 = parse_f64_field(tokens[2], "load_15m")?
+    (l1, l5, l15)
+}
+
+pub fn parse_ncpu(text: str) -> u64 fails { ParseError } {
+    let n = parse_u64_field(text, "hw.ncpu")?
+    if n == 0 {
+        fail ParseError { message: "hw.ncpu cannot be 0" }
+    }
+    n
+}
+
+pub fn parse_mem_pressure(text: str) -> Option<u64> {
+    let res: Option<u64> = try { std.num.parse_u64(text.trim())? }
+    res
+}
+
+pub fn parse_snapshot(text: str) -> mac_heat.types.Snapshot fails { ParseError } {
+    if text.trim().is_empty() {
+        fail ParseError { message: "snapshot file is empty" }
+    }
+    let snap = try {
+        std.json.decode<mac_heat.types.Snapshot>(text)?
+    } catch {
+        std.json.Bad{..} => { fail ParseError { message: "invalid snapshot JSON" } }
+    }
+    if snap.schema_version != mac_heat.types.SNAPSHOT_SCHEMA_VERSION {
+        fail ParseError { message: "unsupported snapshot schema_version" }
+    }
+    if snap.elapsed_ms == 0 {
+        fail ParseError { message: "snapshot elapsed_ms must be > 0" }
+    }
+    if snap.system.cpu_cores == 0 {
+        fail ParseError { message: "snapshot cpu_cores must be >= 1" }
+    }
+    if snap.system.load_1m < 0.0 || (snap.system.load_1m - snap.system.load_1m) != 0.0 || snap.system.load_5m < 0.0 || (snap.system.load_5m - snap.system.load_5m) != 0.0 || snap.system.load_15m < 0.0 || (snap.system.load_15m - snap.system.load_15m) != 0.0 {
+        fail ParseError { message: "snapshot load averages must be finite and non-negative" }
+    }
+    snap
+}

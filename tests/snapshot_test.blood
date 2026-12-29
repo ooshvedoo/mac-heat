@@ -1,0 +1,52 @@
+namespace mac_heat.tests.snapshot_test
+
+test "parse_cputime_ms handles mm:ss.cc, hh:mm:ss.cc, and dd-hh:mm:ss" {
+    let a: u64 = try { mac_heat.snapshot.parse_cputime_ms("0:01.23")? } catch { mac_heat.snapshot.ParseError{..} => { assert false; 0 } }
+    let b: u64 = try { mac_heat.snapshot.parse_cputime_ms("1:02:03.45")? } catch { mac_heat.snapshot.ParseError{..} => { assert false; 0 } }
+    let c: u64 = try { mac_heat.snapshot.parse_cputime_ms("1-00:00:05")? } catch { mac_heat.snapshot.ParseError{..} => { assert false; 0 } }
+    assert a == 1230
+    assert b == 3723450
+    assert c == 86405000
+}
+
+test "parse_ps preserves spaces in comm=" {
+    let raw = "  1234     1  51200   0:12.34 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)\n"
+    let rows: Vec<mac_heat.types.ProcSample> = try { mac_heat.snapshot.parse_ps(raw)? } catch { mac_heat.snapshot.ParseError{..} => { assert false; [] } }
+    assert rows.len() == 1
+    assert rows[0].pid == 1234
+    assert rows[0].ppid == 1
+    assert rows[0].rss_kb == 51200
+    assert rows[0].cputime_ms == 12340
+    assert rows[0].comm.contains("Google Chrome Helper (Renderer)")
+}
+
+test "parse_pmset_therm handles present and absent CPU_Speed_Limit" {
+    let present = "Note: No thermal warning level has been recorded\nCPU_Speed_Limit \t= 75\nThermal_Warning \t= 1\n"
+    let (lim1, warn1) = mac_heat.snapshot.parse_pmset_therm(present)
+    assert lim1 == .Some(75)
+    assert warn1 == .Some("1")
+
+    let absent = "Note: No thermal warning level has been recorded\nNo CPU_Scheduler_Limit\n"
+    let (lim2, warn2) = mac_heat.snapshot.parse_pmset_therm(absent)
+    assert lim2.is_none()
+    assert warn2.is_none()
+}
+
+test "parse_loadavg and parse_ncpu and parse_mem_pressure" {
+    let (l1, l5, l15): (f64, f64, f64) = try { mac_heat.snapshot.parse_loadavg("{ 2.15 1.80 1.50 }\n")? } catch { mac_heat.snapshot.ParseError{..} => { assert false; (0.0, 0.0, 0.0) } }
+    assert l1 > 2.1 && l1 < 2.2
+    assert l5 > 1.79 && l5 < 1.81
+    assert l15 > 1.49 && l15 < 1.51
+
+    let ncpu: u64 = try { mac_heat.snapshot.parse_ncpu("8\n")? } catch { mac_heat.snapshot.ParseError{..} => { assert false; 0 } }
+    assert ncpu == 8
+    assert mac_heat.snapshot.parse_mem_pressure("2\n") == .Some(2)
+    assert mac_heat.snapshot.parse_mem_pressure("invalid").is_none()
+}
+
+test "parse_snapshot rejects empty and malformed input" {
+    let r1 = try mac_heat.snapshot.parse_snapshot("")
+    let r2 = try mac_heat.snapshot.parse_snapshot("{not json")
+    assert r1.is_err()
+    assert r2.is_err()
+}

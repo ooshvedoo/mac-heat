@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "elapsed_ms": 2000,
+  "system": {
+    "load_1m": 1.2,
+    "load_5m": 1.1,
+    "load_15m": 1.0,
+    "cpu_cores": 8,
+    "cpu_speed_limit": null,
+    "thermal_warning": null,
+    "mem_pressure_level": 1
+  },
+  "sample_a": [
+    { "pid": 801, "ppid": 1, "rss_kb": 10240, "cputime_ms": 5000, "comm": "/usr/bin/vanished" },
+    { "pid": 802, "ppid": 1, "rss_kb": 20480, "cputime_ms": 9000, "comm": "/usr/bin/regressed" }
+  ],
+  "sample_b": [
+    { "pid": 802, "ppid": 1, "rss_kb": 20480, "cputime_ms": 8000, "comm": "/usr/bin/regressed" },
+    { "pid": 803, "ppid": 1, "rss_kb": 30720, "cputime_ms": 1500, "comm": "/usr/bin/newcomer" }
+  ],
+  "warnings": ["unavailable signal: pmset CPU_Speed_Limit"]
+}
