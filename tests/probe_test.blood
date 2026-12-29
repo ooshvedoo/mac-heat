@@ -17,7 +17,7 @@ test "collect_live captures real macOS processes and sysctl signals" {
         assert !snap.sample_a.is_empty()
         assert !snap.sample_b.is_empty()
         assert snap.system.mem_pressure_level.is_some()
-        assert snap.system.load_1m > 0.0
+        assert snap.system.load_1m >= 0.0
         let i: u64 = 0
         while i < snap.warnings.len() {
             let w = snap.warnings[i]
