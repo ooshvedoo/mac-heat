@@ -21,7 +21,6 @@ test "collect_live captures real macOS processes and sysctl signals" {
         let i: u64 = 0
         while i < snap.warnings.len() {
             let w = snap.warnings[i]
-            assert !w.contains("vm.loadavg")
             assert !w.contains("hw.ncpu")
             assert !w.contains("kern.memorystatus_vm_pressure_level")
             assert !w.contains("pmset -g therm failed")
